@@ -20,12 +20,14 @@ class NetworkScanner(private val context: Context) {
     fun scan(onProgress: (String) -> Unit): List<Device> {
         val subnet = getLocalSubnet()
             ?: throw IllegalStateException("Не удалось определить IPv4-подсеть Wi-Fi. Проверьте подключение.")
-        val count = subnet.broadcast - subnet.network - 1L
+        val addressSlots = (subnet.broadcast - subnet.network) shr subnet.prefix
+        val count = addressSlots - 1L
         if (count !in 1L..4094L) {
             throw IllegalStateException("Подсеть содержит $count адресов. Для безопасности сканирование ограничено 4094 узлами.")
         }
 
-        val hosts = (subnet.network + 1L until subnet.broadcast)
+        val hosts = (1L until addressSlots)
+            .map { subnet.network + (it shl subnet.prefix) }
             .filter { it != subnet.local }
             .map(::longToIp)
         onProgress("Подсеть ${longToIp(subnet.network)}/${subnet.prefix}: проверка ${hosts.size} адресов…")
