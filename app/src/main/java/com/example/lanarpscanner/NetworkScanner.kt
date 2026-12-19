@@ -1,7 +1,6 @@
 package com.example.lanarpscanner
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import java.io.File
 import java.net.InetAddress
@@ -12,90 +11,149 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Rootless LAN discovery. TCP connection attempts and reachability checks ask the
- * Android kernel to resolve neighbors; /proc/net/arp is then read when accessible.
- * This is not raw Ethernet ARP injection and cannot guarantee discovery of silent hosts.
+ * Rootless LAN discovery. Android resolves neighbors through normal IP traffic;
+ * this does not inject raw Ethernet ARP frames.
  */
 class NetworkScanner(private val context: Context) {
     private val commonPorts = listOf(21, 22, 23, 25, 53, 80, 110, 139, 443, 445, 554, 631, 993, 995, 3389, 8080, 8443)
 
     fun scan(onProgress: (String) -> Unit): List<Device> {
-        val range = getLocalRange() ?: throw IllegalStateException("Не удалось определить Wi-Fi подсеть. Подключитесь к Wi-Fi.")
-        onProgress("Подсеть: ${range.first}.* — проверка узлов…")
-        val workers = Executors.newFixedThreadPool(48)
+        val subnet = getLocalSubnet()
+            ?: throw IllegalStateException("Не удалось определить IPv4-подсеть Wi-Fi. Проверьте подключение.")
+        val count = subnet.broadcast - subnet.network - 1L
+        if (count !in 1L..4094L) {
+            throw IllegalStateException("Подсеть содержит $count адресов. Для безопасности сканирование ограничено 4094 узлами.")
+        }
+
+        val hosts = (subnet.network + 1L until subnet.broadcast)
+            .filter { it != subnet.local }
+            .map(::longToIp)
+        onProgress("Подсеть \${longToIp(subnet.network)}/\${subnet.prefix}: проверка \${hosts.size} адресов…")
+
+        val pool = Executors.newFixedThreadPool(64)
         try {
-            val hosts = (1..254).map { "${range.first}.$it" }.filter { it != range.second }
-            val discovery = hosts.map { ip -> Callable {
-                // Any successful connect or ICMP reachability may populate the neighbor cache.
-                val alive = InetAddress.getByName(ip).isReachable(220) ||
-                    tryConnect(ip, 80, 180) || tryConnect(ip, 443, 180) || tryConnect(ip, 22, 180)
-                if (alive) ip else null
+            val probeTasks = hosts.map { ip -> Callable {
+                val reachable = runCatching { InetAddress.getByName(ip).isReachable(250) }.getOrDefault(false) ||
+                    tryConnect(ip, 80, 250) || tryConnect(ip, 443, 250) || tryConnect(ip, 22, 250)
+                if (reachable) ip else null
             } }
-            val responsive = workers.invokeAll(discovery).mapNotNull { runCatching { it.get() }.getOrNull() }.toMutableSet()
+            val responsive = pool.invokeAll(probeTasks).mapNotNull {
+                runCatching { it.get() }.getOrNull()
+            }.toMutableSet()
 
-            // Give the kernel a moment to finish neighbor resolution, then read its ARP cache.
-            Thread.sleep(250)
-            val arpEntries = readArpTable()
-            responsive.addAll(arpEntries.keys)
-            responsive.remove(range.second)
-            onProgress("Найдено узлов: ${responsive.size}. Проверка TCP-портов…")
+            Thread.sleep(200)
+            val arp = readArpTable()
+            responsive.addAll(arp.keys.filter { ip ->
+                val value = ipToLong(ip)
+                value > subnet.network && value < subnet.broadcast && value != subnet.local
+            })
+            onProgress("Найдено узлов: \${responsive.size}. Проверка служб…")
 
-            val tasks = responsive.map { ip -> Callable {
-                val mac = arpEntries[ip] ?: "—"
-                val ports = commonPorts.filter { tryConnect(ip, it, 220) }
+            val deviceTasks = responsive.map { ip -> Callable {
+                val mac = arp[ip] ?: "—"
+                val ports = commonPorts.filter { tryConnect(ip, it, 250) }
                 val hostname = runCatching { InetAddress.getByName(ip).canonicalHostName }
-                    .getOrNull()?.takeIf { it != ip } ?: "—"
+                    .getOrNull()?.takeIf { it != ip && !it.endsWith(".in-addr.arpa") } ?: "—"
                 Device(ip, mac, vendorFor(mac), hostname, ports)
             } }
-            return workers.invokeAll(tasks).mapNotNull { runCatching { it.get() }.getOrNull() }.sortedBy { ipToLong(it.ip) }
+            return pool.invokeAll(deviceTasks).mapNotNull { runCatching { it.get() }.getOrNull() }
+                .sortedBy { ipToLong(it.ip) }
         } finally {
-            workers.shutdownNow()
+            pool.shutdownNow()
         }
     }
 
-    private fun getLocalRange(): Pair<String, String>? {
+    /** Concurrent TCP connect scan with bounded workers and cancellation. */
+    fun scanPorts(
+        host: String,
+        startPort: Int,
+        endPort: Int,
+        cancelled: () -> Boolean,
+        onProgress: (Int, Int) -> Unit,
+        onOpen: (Int) -> Unit
+    ) {
+        require(startPort in 1..65535 && endPort in startPort..65535) { "Некорректный диапазон портов" }
+        val pool = Executors.newFixedThreadPool(64)
+        val completion = java.util.concurrent.ExecutorCompletionService<Int?>(pool)
+        try {
+            for (port in startPort..endPort) {
+                if (cancelled()) break
+                completion.submit(Callable { if (tryConnect(host, port, 350)) port else null })
+            }
+            val total = endPort - startPort + 1
+            var completed = 0
+            while (completed < total && !cancelled()) {
+                val future = completion.poll(150, TimeUnit.MILLISECONDS) ?: continue
+                val port = runCatching { future.get() }.getOrNull()
+                completed++
+                if (port != null) onOpen(port)
+                if (completed % 10 == 0 || completed == total) onProgress(completed, total)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private data class Subnet(val network: Long, val broadcast: Long, val local: Long, val prefix: Int)
+
+    @Suppress("DEPRECATION")
+    private fun getLocalSubnet(): Subnet? {
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        @Suppress("DEPRECATION")
         val dhcp = wifi.dhcpInfo ?: return null
-        val ip = intToIp(dhcp.ipAddress)
-        val mask = dhcp.netmask.takeIf { it != 0 } ?: 0x00FFFFFF
-        val network = dhcp.ipAddress and mask
-        val prefix = intToIp(network).substringBeforeLast('.')
-        return prefix to ip
+        if (dhcp.ipAddress == 0 || dhcp.netmask == 0) return null
+        // WifiInfo/DhcpInfo store IPv4 octets in little-endian integer order.
+        val ip = dhcp.ipAddress.toLong() and 0xffffffffL
+        val mask = dhcp.netmask.toLong() and 0xffffffffL
+        val prefix = java.lang.Long.bitCount(mask)
+        if (prefix !in 1..30 || !isContiguousMask(mask)) return null
+        val network = ip and mask
+        val broadcast = network or (mask xor 0xffffffffL)
+        if (ip <= network || ip >= broadcast) return null
+        return Subnet(network, broadcast, ip, prefix)
+    }
+
+    private fun isContiguousMask(mask: Long): Boolean {
+        val inverse = mask xor 0xffffffffL
+        return (inverse and (inverse + 1L)) == 0L
     }
 
     private fun readArpTable(): Map<String, String> {
         val result = mutableMapOf<String, String>()
         runCatching {
             File("/proc/net/arp").forEachLine { line ->
-                val parts = line.trim().split(Regex("\\s+"))
-                if (parts.size >= 4 && parts[0].matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+"))) {
+                val parts = line.trim().split(Regex("\\\\s+"))
+                if (parts.size >= 4 && IPV4.matches(parts[0])) {
                     val mac = parts[3]
-                    if (mac.matches(Regex("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}")) && mac != "00:00:00:00:00:00") {
-                        result[parts[0]] = mac.uppercase()
-                    }
+                    if (MAC.matches(mac) && mac != "00:00:00:00:00:00") result[parts[0]] = mac.uppercase()
                 }
             }
         }
         return result
     }
 
-    private fun tryConnect(ip: String, port: Int, timeout: Int): Boolean = try {
-        Socket().use { it.connect(InetSocketAddress(ip, port), timeout) }
+    private fun tryConnect(host: String, port: Int, timeout: Int): Boolean = try {
+        Socket().use { it.connect(InetSocketAddress(host, port), timeout) }
         true
     } catch (_: Exception) { false }
 
     private fun vendorFor(mac: String): String {
         if (mac == "—" || mac.length < 8) return "Не определён"
-        val oui = mac.take(8).uppercase()
-        return OUI[oui] ?: "Неизвестный производитель"
+        return OUI[mac.take(8).uppercase()] ?: "Неизвестный производитель"
     }
 
-    private fun intToIp(value: Int): String = listOf(0, 8, 16, 24).joinToString(".") { ((value shr it) and 0xff).toString() }
-    private fun ipToLong(ip: String): Long = ip.split('.').fold(0L) { acc, part -> (acc shl 8) or part.toLong() }
+    // Convert between DHCP's little-endian IPv4 integer and dotted decimal.
+    private fun longToIp(value: Long): String =
+        (0..3).joinToString(".") { shift -> ((value shr (shift * 8)) and 0xffL).toString() }
+
+    private fun ipToLong(ip: String): Long {
+        val octets = ip.split('.').map { it.toLong() }
+        return octets.indices.fold(0L) { acc, i -> acc or (octets[i] shl (i * 8)) }
+    }
 
     companion object {
-        // Small offline starter OUI map. Expandable with an IEEE OUI database asset.
+        private val IPV4 = Regex("\\\\d{1,3}(\\\\.\\\\d{1,3}){3}")
+        private val MAC = Regex("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}")
+        // Offline starter OUI table. An expanded IEEE database can be bundled as an asset.
         private val OUI = mapOf(
             "00:1A:11" to "Google", "3C:5A:B4" to "Google", "F4:F5:D8" to "Google",
             "00:1B:63" to "Apple", "3C:22:FB" to "Apple", "A4:5E:60" to "Apple",
