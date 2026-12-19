@@ -126,6 +126,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                                 AppTab.SCANNER -> "LAN Scanner"
                                 AppTab.PING -> "Ping"
                                 AppTab.PORTS -> "Сканер портов"
+                                AppTab.SSH -> "SSH-терминал"
                             },
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold
@@ -134,7 +135,8 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                             text = when (activeTab) {
                                 AppTab.SCANNER -> "mDNS · NetBIOS · SSDP · TCP · ARP"
                                 AppTab.PING -> "Диагностика задержки и потерь ICMP"
-                                AppTab.PORTS -> "Многопоточный TCP-сканер"
+                                AppTab.PORTS -> "Сканирование TCP / UDP"
+                                AppTab.SSH -> "Защищённое подключение к серверу"
                             },
                             fontSize = 12.sp,
                             color = ScannerColors.TextSecondary
@@ -165,6 +167,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                         AppTab.SCANNER -> Icons.Rounded.Radar
                         AppTab.PING -> Icons.Rounded.NetworkCheck
                         AppTab.PORTS -> Icons.Rounded.Security
+                        AppTab.SSH -> Icons.Rounded.Security
                     }
                     NavigationBarItem(
                         selected = selected,
@@ -210,9 +213,11 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                     onHostChange = vm::updatePortHost,
                     onRangeChange = vm::updatePortRange,
                     onPreset = vm::applyPortPreset,
+                    onProtocolChange = vm::selectScanProtocol,
                     onStart = vm::startPortScan,
                     onStop = vm::stopPortScan
                 )
+                AppTab.SSH -> SshTerminalScreen()
             }
         }
     }
@@ -1063,6 +1068,7 @@ private fun PortScannerScreen(
     onHostChange: (String) -> Unit,
     onRangeChange: (String, String) -> Unit,
     onPreset: (Int, Int) -> Unit,
+    onProtocolChange: (ScanProtocol) -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit
 ) {
@@ -1074,6 +1080,12 @@ private fun PortScannerScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ScanProtocol.entries.forEach { protocol ->
+                FilterChip(selected = state.protocol == protocol, onClick = { onProtocolChange(protocol) }, label = { Text(protocol.label) })
+            }
+        }
+
         OutlinedTextField(
             value = state.host,
             onValueChange = onHostChange,

@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicReference
 enum class AppTab(val label: String) {
     SCANNER("Сеть"),
     PING("Ping"),
-    PORTS("Порты")
+    PORTS("Порты"),
+    SSH("SSH")
 }
 
 enum class DeviceFilter(val label: String) {
@@ -55,10 +56,13 @@ data class PingUiState(
         get() = if (sent <= 0) 0 else (((sent - received).coerceAtLeast(0) * 100) / sent)
 }
 
+enum class ScanProtocol(val label: String) { TCP("TCP"), UDP("UDP") }
+
 data class PortScanUiState(
     val host: String = "192.168.1.1",
     val startPort: String = "1",
     val endPort: String = "1024",
+    val protocol: ScanProtocol = ScanProtocol.TCP,
     val isRunning: Boolean = false,
     val progress: Float = 0f,
     val scanned: Int = 0,
@@ -321,6 +325,10 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _portState.update { it.copy(startPort = start, endPort = end, errorText = null) }
     }
 
+    fun selectScanProtocol(protocol: ScanProtocol) {
+        _portState.update { it.copy(protocol = protocol, openPorts = emptyList()) }
+    }
+
     fun applyPortPreset(start: Int, end: Int) {
         _portState.update {
             it.copy(
@@ -387,7 +395,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                             found.sorted()
                         }
                         _portState.update { it.copy(openPorts = snapshot) }
-                    }
+                    },
+                    protocol = state.protocol
                 )
                 _portState.update { s ->
                     s.copy(

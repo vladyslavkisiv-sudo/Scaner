@@ -8,7 +8,7 @@ on:
     branches: [ "main" ]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -39,17 +39,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: LAN-ARP-Scanner-debug
+          path: dist
+
       - name: Publish debug APK to GitHub Releases
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk LAN-ARP-Scanner-debug.apk
+          cp dist/app-debug.apk LAN-ARP-Scanner-debug.apk
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest LAN-ARP-Scanner-debug.apk --clobber
           else
             gh release create latest LAN-ARP-Scanner-debug.apk \
               --title "LAN Scanner (Latest Debug APK)" \
-              --notes "Автоматическая сборка APK из ветки main (Jetpack Compose + mDNS/NetBIOS/SSDP)." \
+              --notes "Автоматична збірка APK з main." \
               --prerelease
           fi
