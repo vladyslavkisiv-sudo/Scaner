@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicReference
 enum class AppTab(val label: String) {
     SCANNER("Сеть"),
     PING("Ping"),
-    PORTS("Порты")
+    PORTS("Порты"),
+    SSH("SSH")
 }
 
 enum class DeviceFilter(val label: String) {
