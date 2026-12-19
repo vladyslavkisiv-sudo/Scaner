@@ -255,7 +255,7 @@ class MainActivity : Activity() {
                     .redirectErrorStream(true)
                     .start()
                 val reader = BufferedReader(InputStreamReader(process.inputStream))
-                var line: String?
+                var line: String? = null
                 while (pingRunning.get() && reader.readLine().also { line = it } != null) {
                     val currentLine = line ?: ""
                     runOnUiThread { pingLog.append("$currentLine\n") }
