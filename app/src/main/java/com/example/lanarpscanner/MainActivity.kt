@@ -19,7 +19,10 @@ import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : Activity() {
     private val bg = 0xFF101820.toInt()
@@ -30,7 +33,11 @@ class MainActivity : Activity() {
     private val mainText = 0xFFEAF2F5.toInt()
     private val muted = 0xFF9FB0BA.toInt()
 
-    private val worker = Executors.newCachedThreadPool()
+    private val worker: ExecutorService = Executors.newFixedThreadPool(4)
+    private var lanTask: Future<*>? = null
+    private var pingTask: Future<*>? = null
+    private var portTask: Future<*>? = null
+    private val pingProcess = AtomicReference<Process?>(null)
 
     private lateinit var screenTitle: TextView
     private lateinit var contentContainer: FrameLayout
@@ -158,10 +165,11 @@ class MainActivity : Activity() {
     }
 
     private fun startLanScan() {
+        lanTask?.cancel(true)
         lanScanBtn.isEnabled = false
         lanStatus.text = "Сканирование…"
         lanResults.removeAllViews()
-        worker.execute {
+        lanTask = worker.submit {
             try {
                 val devices = NetworkScanner(applicationContext).scan { msg ->
                     runOnUiThread { lanStatus.text = msg }
@@ -223,7 +231,7 @@ class MainActivity : Activity() {
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         pingStartBtn = primaryButton("СТАРТ PING") { startPing() }
-        pingStopBtn = dangerButton("СТОП") { pingRunning.set(false) }.apply { isEnabled = false }
+        pingStopBtn = dangerButton("СТОП") { stopPing() }.apply { isEnabled = false }
         btnRow.addView(pingStartBtn, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(6) })
         btnRow.addView(pingStopBtn, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
         layout.addView(btnRow)
@@ -240,20 +248,32 @@ class MainActivity : Activity() {
         return layout
     }
 
+    private fun stopPing() {
+        pingRunning.set(false)
+        pingProcess.getAndSet(null)?.let { process ->
+            runCatching { process.inputStream.close() }
+            process.destroy()
+            if (process.isAlive) process.destroyForcibly()
+        }
+    }
+
     private fun startPing() {
         val host = pingHostInput.text.toString().trim()
         if (host.isEmpty()) return
 
+        if (pingRunning.get()) return
         pingRunning.set(true)
         pingStartBtn.isEnabled = false
         pingStopBtn.isEnabled = true
         pingLog.text = "Запуск ping $host ...\n"
 
-        worker.execute {
+        pingTask = worker.submit {
+            var process: Process? = null
             try {
-                val process = ProcessBuilder("/system/bin/ping", "-c", "20", host)
+                process = ProcessBuilder("/system/bin/ping", "-c", "20", host)
                     .redirectErrorStream(true)
                     .start()
+                pingProcess.set(process)
                 val reader = BufferedReader(InputStreamReader(process.inputStream))
                 var line: String? = null
                 while (pingRunning.get() && reader.readLine().also { line = it } != null) {
@@ -264,6 +284,8 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { pingLog.append("Ошибка: ${e.message}\n") }
             } finally {
+                runCatching { process?.inputStream?.close() }
+                pingProcess.set(null)
                 pingRunning.set(false)
                 runOnUiThread {
                     pingStartBtn.isEnabled = true
@@ -291,7 +313,7 @@ class MainActivity : Activity() {
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         portScanBtn = primaryButton("СКАНИРОВАТЬ ПОРТЫ") { startPortScan() }
-        portStopBtn = dangerButton("СТОП") { portRunning.set(false) }.apply { isEnabled = false }
+        portStopBtn = dangerButton("СТОП") { portRunning.set(false); portTask?.cancel(true) }.apply { isEnabled = false }
         btnRow.addView(portScanBtn, LinearLayout.LayoutParams(0, dp(48), 2f).apply { rightMargin = dp(6) })
         btnRow.addView(portStopBtn, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
         layout.addView(btnRow)
@@ -307,44 +329,53 @@ class MainActivity : Activity() {
 
     private fun startPortScan() {
         val host = portHostInput.text.toString().trim()
-        val startPort = portStartInput.text.toString().toIntOrNull()?.coerceIn(1, 65535) ?: 1
-        val endPort = portEndInput.text.toString().toIntOrNull()?.coerceIn(startPort, 65535) ?: 1024
-        if (host.isEmpty()) return
-
+        val startPort = portStartInput.text.toString().toIntOrNull()
+        val endPort = portEndInput.text.toString().toIntOrNull()
+        if (host.isBlank() || startPort == null || endPort == null ||
+            startPort !in 1..65535 || endPort !in startPort..65535) {
+            portStatus.text = "Введите адрес и корректный диапазон портов (1–65535)."
+            return
+        }
+        if (portRunning.get()) return
         portRunning.set(true)
         portScanBtn.isEnabled = false
         portStopBtn.isEnabled = true
         portResults.removeAllViews()
         portStatus.text = "Сканирование $host ($startPort–$endPort)..."
 
-        worker.execute {
+        portTask = worker.submit {
             var openCount = 0
-            for (port in startPort..endPort) {
-                if (!portRunning.get()) break
-                if (port % 25 == 0 || port == startPort) {
-                    runOnUiThread { portStatus.text = "Проверка порта $port из $endPort… (открыто: $openCount)" }
-                }
-                try {
-                    Socket().use { socket ->
-                        socket.connect(InetSocketAddress(host, port), 180)
+            try {
+                NetworkScanner(applicationContext).scanPorts(
+                    host, startPort, endPort,
+                    cancelled = { !portRunning.get() || Thread.currentThread().isInterrupted },
+                    onProgress = { done, total ->
+                        runOnUiThread { portStatus.text = "Проверено: $done / $total · открыто: $openCount" }
+                    },
+                    onOpen = { foundPort ->
                         openCount++
-                        val foundPort = port
                         runOnUiThread {
-                            val row = text("• Порт $foundPort — ОТКРЫТ", 15f, accent, true).apply {
-                                setBackgroundColor(panel)
-                                setPadding(dp(12), dp(10), dp(12), dp(10))
+                            if (!isFinishing && !isDestroyed) {
+                                val row = text("• Порт $foundPort — ОТКРЫТ", 15f, accent, true).apply {
+                                    setBackgroundColor(panel)
+                                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                                }
+                                portResults.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
                             }
-                            portResults.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
                         }
                     }
-                } catch (_: Exception) {
+                )
+            } catch (e: Exception) {
+                runOnUiThread { portStatus.text = "Ошибка: ${e.message ?: "сканирование прервано"}" }
+            } finally {
+                portRunning.set(false)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        portStatus.text = if (openCount > 0) "Завершено. Открытых портов: $openCount" else "Завершено. Открытых портов не найдено."
+                        portScanBtn.isEnabled = true
+                        portStopBtn.isEnabled = false
+                    }
                 }
-            }
-            portRunning.set(false)
-            runOnUiThread {
-                portStatus.text = "Готово. Открытых портов: $openCount"
-                portScanBtn.isEnabled = true
-                portStopBtn.isEnabled = false
             }
         }
     }
@@ -393,8 +424,11 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        pingRunning.set(false)
+        stopPing()
         portRunning.set(false)
+        lanTask?.cancel(true)
+        pingTask?.cancel(true)
+        portTask?.cancel(true)
         worker.shutdownNow()
     }
 }
