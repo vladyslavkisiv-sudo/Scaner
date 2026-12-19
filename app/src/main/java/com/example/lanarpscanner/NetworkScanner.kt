@@ -499,6 +499,22 @@ class NetworkScanner(private val context: Context) {
         }
     }
 
+    private fun probeUdp(address: InetAddress, port: Int, timeoutMs: Int): Int? = runCatching {
+        java.net.DatagramSocket().use { socket ->
+            socket.soTimeout = timeoutMs
+            val payload = when (port) {
+                53 -> byteArrayOf(0x12,0x34,0x01,0x00,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x07,0x65,0x78,0x61,0x6d,0x70,0x6c,0x65,0x03,0x63,0x6f,0x6d,0x00,0x00,0x01,0x00,0x01)
+                123 -> ByteArray(48).apply { this[0] = 0x1B }
+                else -> byteArrayOf(0x00)
+            }
+            socket.send(java.net.DatagramPacket(payload, payload.size, address, port))
+            val buf = ByteArray(2048)
+            val response = java.net.DatagramPacket(buf, buf.size)
+            socket.receive(response)
+            port
+        }
+    }.getOrNull()
+
     private data class ProbeHit(
         val latencyMs: Int,
         val openPorts: Set<Int>,
