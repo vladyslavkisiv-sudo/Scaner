@@ -12,6 +12,8 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+private fun longToIp(value: Long): String = (3 downTo 0).joinToString(".") { shift -> ((value shr (shift * 8)) and 0xff).toString() }
+
 /**
  * Rootless LAN discovery. TCP connection attempts and reachability checks ask the
  * Android kernel to resolve neighbors; /proc/net/arp is then read when accessible.
@@ -133,7 +135,6 @@ class NetworkScanner(private val context: Context) {
         return OUI[oui] ?: "Неизвестный производитель"
     }
 
-    private fun longToIp(value: Long): String = (3 downTo 0).joinToString(".") { shift -> ((value shr (shift * 8)) and 0xff).toString() }
     private fun ipToLong(ip: String): Long = ip.split('.').fold(0L) { acc, part -> (acc shl 8) or part.toLong() }
 
     companion object {
