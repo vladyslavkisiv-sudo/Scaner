@@ -210,6 +210,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                     onHostChange = vm::updatePortHost,
                     onRangeChange = vm::updatePortRange,
                     onPreset = vm::applyPortPreset,
+                    onProtocolChange = vm::selectScanProtocol,
                     onStart = vm::startPortScan,
                     onStop = vm::stopPortScan
                 )
@@ -1063,6 +1064,7 @@ private fun PortScannerScreen(
     onHostChange: (String) -> Unit,
     onRangeChange: (String, String) -> Unit,
     onPreset: (Int, Int) -> Unit,
+    onProtocolChange: (ScanProtocol) -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit
 ) {
@@ -1074,6 +1076,12 @@ private fun PortScannerScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ScanProtocol.entries.forEach { protocol ->
+                FilterChip(selected = state.protocol == protocol, onClick = { onProtocolChange(protocol) }, label = { Text(protocol.label) })
+            }
+        }
+
         OutlinedTextField(
             value = state.host,
             onValueChange = onHostChange,
