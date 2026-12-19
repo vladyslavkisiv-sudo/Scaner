@@ -20,14 +20,15 @@ class NetworkScanner(private val context: Context) {
     fun scan(onProgress: (String) -> Unit): List<Device> {
         val subnet = getLocalSubnet()
             ?: throw IllegalStateException("Не удалось определить IPv4-подсеть Wi-Fi. Проверьте подключение.")
-        val addressSlots = (subnet.broadcast - subnet.network) shr subnet.prefix
-        val count = addressSlots - 1L
+        val addressSlots = 1L shl (32 - subnet.prefix)
+        val hostShift = (subnet.prefix / 8) * 8
+        val count = addressSlots - 2L
         if (count !in 1L..4094L) {
             throw IllegalStateException("Подсеть содержит $count адресов. Для безопасности сканирование ограничено 4094 узлами.")
         }
 
         val hosts = (1L until addressSlots)
-            .map { subnet.network + (it shl subnet.prefix) }
+            .map { subnet.network + (it shl hostShift) }
             .filter { it != subnet.local }
             .map(::longToIp)
         onProgress("Подсеть ${longToIp(subnet.network)}/${subnet.prefix}: проверка ${hosts.size} адресов…")
@@ -120,10 +121,13 @@ class NetworkScanner(private val context: Context) {
     }
 
     private fun isContiguousMask(mask: Long): Boolean {
-        val inverse = mask xor 0xffffffffL
+        val networkOrder = ((mask and 0xffL) shl 24) or
+            (((mask shr 8) and 0xffL) shl 16) or
+            (((mask shr 16) and 0xffL) shl 8) or
+            ((mask shr 24) and 0xffL)
+        val inverse = networkOrder xor 0xffffffffL
         return (inverse and (inverse + 1L)) == 0L
     }
-
     private fun readArpTable(): Map<String, String> {
         val result = mutableMapOf<String, String>()
         runCatching {
