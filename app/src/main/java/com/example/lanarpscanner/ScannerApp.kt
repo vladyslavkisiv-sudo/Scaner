@@ -126,6 +126,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                                 AppTab.SCANNER -> "LAN Scanner"
                                 AppTab.PING -> "Ping"
                                 AppTab.PORTS -> "Сканер портов"
+                                AppTab.SSH -> "SSH-терминал"
                             },
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold
@@ -134,7 +135,8 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                             text = when (activeTab) {
                                 AppTab.SCANNER -> "mDNS · NetBIOS · SSDP · TCP · ARP"
                                 AppTab.PING -> "Диагностика задержки и потерь ICMP"
-                                AppTab.PORTS -> "Многопоточный TCP-сканер"
+                                AppTab.PORTS -> "Сканирование TCP / UDP"
+                                AppTab.SSH -> "Защищённое подключение к серверу"
                             },
                             fontSize = 12.sp,
                             color = ScannerColors.TextSecondary
@@ -165,6 +167,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                         AppTab.SCANNER -> Icons.Rounded.Radar
                         AppTab.PING -> Icons.Rounded.NetworkCheck
                         AppTab.PORTS -> Icons.Rounded.Security
+                        AppTab.SSH -> Icons.Rounded.Security
                     }
                     NavigationBarItem(
                         selected = selected,
@@ -214,6 +217,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                     onStart = vm::startPortScan,
                     onStop = vm::stopPortScan
                 )
+                AppTab.SSH -> SshTerminalScreen()
             }
         }
     }
