@@ -28,7 +28,7 @@ class NetworkScanner(private val context: Context) {
         val hosts = (subnet.network + 1L until subnet.broadcast)
             .filter { it != subnet.local }
             .map(::longToIp)
-        onProgress("Подсеть \${longToIp(subnet.network)}/\${subnet.prefix}: проверка \${hosts.size} адресов…")
+        onProgress("Подсеть ${longToIp(subnet.network)}/${subnet.prefix}: проверка ${hosts.size} адресов…")
 
         val pool = Executors.newFixedThreadPool(64)
         try {
@@ -47,7 +47,7 @@ class NetworkScanner(private val context: Context) {
                 val value = ipToLong(ip)
                 value > subnet.network && value < subnet.broadcast && value != subnet.local
             })
-            onProgress("Найдено узлов: \${responsive.size}. Проверка служб…")
+            onProgress("Найдено узлов: ${responsive.size}. Проверка служб…")
 
             val deviceTasks = responsive.map { ip -> Callable {
                 val mac = arp[ip] ?: "—"
