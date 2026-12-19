@@ -2,8 +2,9 @@ package com.example.lanarpscanner
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.wifi.WifiManager
+import android.net.NetworkCapabilities
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -20,11 +21,17 @@ class NetworkScanner(private val context: Context) {
     private val commonPorts = listOf(21, 22, 23, 25, 53, 80, 110, 139, 443, 445, 554, 631, 993, 995, 3389, 8080, 8443)
 
     fun scan(onProgress: (String) -> Unit): List<Device> {
-        val range = getLocalRange() ?: throw IllegalStateException("Не удалось определить Wi-Fi подсеть. Подключитесь к Wi-Fi.")
-        onProgress("Подсеть: ${range.first}.* — проверка узлов…")
+        val range = getLocalRange() ?: throw IllegalStateException(
+            "Не удалось определить IPv4-подсеть Wi-Fi. Проверьте подключение к Wi-Fi."
+        )
+        val hostCount = range.hostCount()
+        require(hostCount <= 4094) {
+            "Подсеть Wi-Fi содержит слишком много адресов для сканирования ($hostCount)."
+        }
+        onProgress("Подсеть: ${range.networkIp()}/${range.prefixLength} — проверка узлов…")
         val workers = Executors.newFixedThreadPool(48)
         try {
-            val hosts = (1..254).map { "${range.first}.$it" }.filter { it != range.second }
+            val hosts = range.hostAddresses().map(::longToIp).filter { it != range.localIp }
             val discovery = hosts.map { ip -> Callable {
                 // Any successful connect or ICMP reachability may populate the neighbor cache.
                 val alive = InetAddress.getByName(ip).isReachable(220) ||
@@ -37,7 +44,7 @@ class NetworkScanner(private val context: Context) {
             Thread.sleep(250)
             val arpEntries = readArpTable()
             responsive.addAll(arpEntries.keys)
-            responsive.remove(range.second)
+            responsive.remove(range.localIp)
             onProgress("Найдено узлов: ${responsive.size}. Проверка TCP-портов…")
 
             val tasks = responsive.map { ip -> Callable {
@@ -53,15 +60,50 @@ class NetworkScanner(private val context: Context) {
         }
     }
 
-    private fun getLocalRange(): Pair<String, String>? {
-        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        @Suppress("DEPRECATION")
-        val dhcp = wifi.dhcpInfo ?: return null
-        val ip = intToIp(dhcp.ipAddress)
-        val mask = dhcp.netmask.takeIf { it != 0 } ?: 0x00FFFFFF
-        val network = dhcp.ipAddress and mask
-        val prefix = intToIp(network).substringBeforeLast('.')
-        return prefix to ip
+    private data class Ipv4Subnet(
+        val network: Long,
+        val broadcast: Long,
+        val prefixLength: Int,
+        val localIp: String
+    ) {
+        fun hostCount(): Long = when {
+            prefixLength >= 32 -> 0
+            prefixLength == 31 -> 2
+            else -> broadcast - network - 1
+        }
+
+        fun hostAddresses(): LongRange = when {
+            prefixLength >= 32 -> LongRange.EMPTY
+            prefixLength == 31 -> network..broadcast
+            else -> (network + 1)..(broadcast - 1)
+        }
+
+        fun networkIp(): String = longToIp(network)
+    }
+
+    private fun getLocalRange(): Ipv4Subnet? {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = connectivity.activeNetwork
+        val wifiNetwork = sequenceOf(active)
+            .filterNotNull()
+            .plus(connectivity.allNetworks.asSequence())
+            .distinct()
+            .firstOrNull { network ->
+                connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            } ?: return null
+        val properties = connectivity.getLinkProperties(wifiNetwork) ?: return null
+        val link = properties.linkAddresses.firstOrNull { address ->
+            val ip = address.address
+            ip is Inet4Address && !ip.isLoopbackAddress && !ip.isLinkLocalAddress
+        } ?: return null
+        val ip = link.address as Inet4Address
+        val prefixLength = link.prefixLength
+        val ipValue = ip.address.fold(0L) { value, byte -> (value shl 8) or (byte.toLong() and 0xff) }
+        val mask = if (prefixLength == 0) 0L else (0xFFFFFFFFL shl (32 - prefixLength)) and 0xFFFFFFFFL
+        val network = ipValue and mask
+        val broadcast = network or (mask xor 0xFFFFFFFFL)
+        return Ipv4Subnet(network, broadcast, prefixLength, ip.hostAddress)
     }
 
     private fun readArpTable(): Map<String, String> {
@@ -91,7 +133,7 @@ class NetworkScanner(private val context: Context) {
         return OUI[oui] ?: "Неизвестный производитель"
     }
 
-    private fun intToIp(value: Int): String = listOf(0, 8, 16, 24).joinToString(".") { ((value shr it) and 0xff).toString() }
+    private fun longToIp(value: Long): String = (3 downTo 0).joinToString(".") { shift -> ((value shr (shift * 8)) and 0xff).toString() }
     private fun ipToLong(ip: String): Long = ip.split('.').fold(0L) { acc, part -> (acc shl 8) or part.toLong() }
 
     companion object {
