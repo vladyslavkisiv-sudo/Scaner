@@ -464,7 +464,8 @@ class NetworkScanner(private val context: Context) {
         endPort: Int,
         isCancelled: () -> Boolean,
         onProgress: (scanned: Int, total: Int) -> Unit,
-        onOpenPort: (Int) -> Unit
+        onOpenPort: (Int) -> Unit,
+        protocol: ScanProtocol = ScanProtocol.TCP
     ) {
         require(startPort in 1..65535 && endPort in startPort..65535) {
             "Некорректный диапазон портов (допустимо 1–65535)"
@@ -482,7 +483,7 @@ class NetworkScanner(private val context: Context) {
                 val tasks = (batchStart..batchEnd).map { port ->
                     Callable {
                         if (isCancelled() || Thread.currentThread().isInterrupted) return@Callable null
-                        if (tryConnectAddress(resolvedAddress, port, timeoutMs = 260)) port else null
+                        if (protocol == ScanProtocol.TCP) { if (tryConnectAddress(resolvedAddress, port, timeoutMs = 260)) port else null } else { probeUdp(resolvedAddress, port, timeoutMs = 500) }
                     }
                 }
                 val futures = pool.invokeAll(tasks)
