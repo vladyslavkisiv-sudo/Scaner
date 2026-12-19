@@ -889,12 +889,6 @@ private fun PingScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScanProtocol.entries.forEach { protocol ->
-                FilterChip(selected = state.protocol == protocol, onClick = { onProtocolChange(protocol) }, label = { Text(protocol.label) })
-            }
-        }
-
         OutlinedTextField(
             value = state.host,
             onValueChange = onHostChange,
@@ -1082,6 +1076,12 @@ private fun PortScannerScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ScanProtocol.entries.forEach { protocol ->
+                FilterChip(selected = state.protocol == protocol, onClick = { onProtocolChange(protocol) }, label = { Text(protocol.label) })
+            }
+        }
+
         OutlinedTextField(
             value = state.host,
             onValueChange = onHostChange,
