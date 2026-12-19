@@ -270,17 +270,18 @@ class MainActivity : Activity() {
         pingTask = worker.submit {
             var process: Process? = null
             try {
-                process = ProcessBuilder("/system/bin/ping", "-c", "20", host)
+                val started = ProcessBuilder("/system/bin/ping", "-c", "20", host)
                     .redirectErrorStream(true)
                     .start()
-                pingProcess.set(process)
-                val reader = BufferedReader(InputStreamReader(process.inputStream))
+                process = started
+                pingProcess.set(started)
+                val reader = BufferedReader(InputStreamReader(started.inputStream))
                 var line: String? = null
                 while (pingRunning.get() && reader.readLine().also { line = it } != null) {
                     val currentLine = line ?: ""
                     runOnUiThread { pingLog.append("$currentLine\n") }
                 }
-                if (!pingRunning.get()) process.destroy()
+                if (!pingRunning.get()) started.destroy()
             } catch (e: Exception) {
                 runOnUiThread { pingLog.append("Ошибка: ${e.message}\n") }
             } finally {
