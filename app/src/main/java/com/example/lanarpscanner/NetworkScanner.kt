@@ -74,20 +74,25 @@ class NetworkScanner(private val context: Context) {
     ) {
         require(startPort in 1..65535 && endPort in startPort..65535) { "Некорректный диапазон портов" }
         val pool = Executors.newFixedThreadPool(64)
-        val completion = java.util.concurrent.ExecutorCompletionService<Int?>(pool)
         try {
-            for (port in startPort..endPort) {
-                if (cancelled()) break
-                completion.submit(Callable { if (tryConnect(host, port, 350)) port else null })
-            }
             val total = endPort - startPort + 1
             var completed = 0
-            while (completed < total && !cancelled()) {
-                val future = completion.poll(150, TimeUnit.MILLISECONDS) ?: continue
-                val port = runCatching { future.get() }.getOrNull()
-                completed++
-                if (port != null) onOpen(port)
-                if (completed % 10 == 0 || completed == total) onProgress(completed, total)
+            // Keep only a small batch of futures in memory, even for a 1–65535 scan.
+            for (batchStart in startPort..endPort step 128) {
+                if (cancelled() || Thread.currentThread().isInterrupted) break
+                val batchEnd = minOf(batchStart + 127, endPort)
+                val tasks = (batchStart..batchEnd).map { port -> Callable {
+                    if (cancelled() || Thread.currentThread().isInterrupted) null
+                    else if (tryConnect(host, port, 350)) port else null
+                } }
+                val results = pool.invokeAll(tasks)
+                for (future in results) {
+                    if (cancelled() || Thread.currentThread().isInterrupted) break
+                    val openPort = runCatching { future.get() }.getOrNull()
+                    completed++
+                    if (openPort != null) onOpen(openPort)
+                }
+                onProgress(completed, total)
             }
         } finally {
             pool.shutdownNow()
