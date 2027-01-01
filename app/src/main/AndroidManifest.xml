@@ -6,7 +6,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="NetTools SSH"
+        android:label="NetTools SSH Pro"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
