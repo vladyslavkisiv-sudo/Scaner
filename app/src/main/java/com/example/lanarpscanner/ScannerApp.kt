@@ -123,7 +123,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                     Column {
                         Text(
                             text = when (activeTab) {
-                                AppTab.SCANNER -> "LAN Scanner"
+                                AppTab.SCANNER -> "Power LAN Scanner"
                                 AppTab.PING -> "Ping"
                                 AppTab.PORTS -> "Сканер портов"
                             },
@@ -304,7 +304,7 @@ private fun LanScannerScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Android 10+ блокирует системную ARP-таблицу без Root. MAC-адреса и имена сейчас автоматически извлекаются через NetBIOS, mDNS, SSDP и DNS роутера там, где устройства их отдают.",
+                            text = "Имя и MAC-адрес могут быть недоступны из-за настроек устройства или ограничений Android.",
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
                             color = ScannerColors.TextPrimary
@@ -390,7 +390,30 @@ private fun LanScannerScreen(
         }
 
         // Empty state
-        if (filteredDevices.isEmpty() && !state.isScanning) {
+        if (state.devices.isNotEmpty()) {
+            item(key = "results_summary") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        resultSummary(filteredDevices.size, state.devices.size),
+                        modifier = Modifier.weight(1f),
+                        color = ScannerColors.TextSecondary,
+                        fontSize = 14.sp
+                    )
+                    if (state.searchQuery.isNotEmpty() || state.filter != DeviceFilter.ALL) {
+                        androidx.compose.material3.TextButton(onClick = {
+                            onSearchChange("")
+                            onFilterSelect(DeviceFilter.ALL)
+                        }) { Text("Сбросить всё") }
+                    }
+                }
+            }
+        }
+
+        if (filteredDevices.isEmpty() && !state.isScanning && state.errorText == null) {
             item(key = "empty") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -1358,8 +1381,14 @@ private fun deviceStyle(type: DeviceType): Triple<ImageVector, Color, Color> = w
 
 private fun copyToClipboard(context: Context, label: String, value: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    clipboard?.setPrimaryClip(ClipData.newPlainText(label, value))
-    Toast.makeText(context, "$label скопирован", Toast.LENGTH_SHORT).show()
+    val copied = runCatching {
+        requireNotNull(clipboard).setPrimaryClip(ClipData.newPlainText(label, value))
+    }.isSuccess
+    if (!copied) {
+        Toast.makeText(context, "Не удалось скопировать данные", Toast.LENGTH_SHORT).show()
+    } else if (android.os.Build.VERSION.SDK_INT < 33) {
+        Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+    }
 }
 
 private fun openInBrowser(context: Context, url: String) {
@@ -1369,3 +1398,6 @@ private fun openInBrowser(context: Context, url: String) {
         Toast.makeText(context, "Не удалось открыть $url", Toast.LENGTH_SHORT).show()
     }
 }
+
+internal fun resultSummary(visible: Int, total: Int): String =
+    if (visible == total) "Всего устройств: $total" else "Показано: $visible из $total"
