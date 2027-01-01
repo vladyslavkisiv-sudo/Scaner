@@ -8,6 +8,8 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -16,6 +18,7 @@ import java.net.Socket
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class NetworkScanner(private val context: Context) {
@@ -456,7 +459,7 @@ class NetworkScanner(private val context: Context) {
     }
 
     /**
-     * Fast concurrent TCP port scanner with bounded batches and clean cancellation.
+     * Fast concurrent TCP/UDP port scanner with bounded batches and clean cancellation.
      */
     fun scanPorts(
         host: String,
@@ -464,7 +467,8 @@ class NetworkScanner(private val context: Context) {
         endPort: Int,
         isCancelled: () -> Boolean,
         onProgress: (scanned: Int, total: Int) -> Unit,
-        onOpenPort: (Int) -> Unit
+        onOpenPort: (Int) -> Unit,
+        protocol: ScanProtocol = ScanProtocol.TCP
     ) {
         require(startPort in 1..65535 && endPort in startPort..65535) {
             "Некорректный диапазон портов (допустимо 1–65535)"
@@ -482,7 +486,11 @@ class NetworkScanner(private val context: Context) {
                 val tasks = (batchStart..batchEnd).map { port ->
                     Callable {
                         if (isCancelled() || Thread.currentThread().isInterrupted) return@Callable null
-                        if (tryConnectAddress(resolvedAddress, port, timeoutMs = 260)) port else null
+                        if (protocol == ScanProtocol.TCP) {
+                            if (tryConnectAddress(resolvedAddress, port, timeoutMs = 260)) port else null
+                        } else {
+                            probeUdp(resolvedAddress, port, timeoutMs = 450)
+                        }
                     }
                 }
                 val futures = pool.invokeAll(tasks)
@@ -498,6 +506,26 @@ class NetworkScanner(private val context: Context) {
             pool.shutdownNow()
         }
     }
+
+    private fun probeUdp(address: InetAddress, port: Int, timeoutMs: Int): Int? = runCatching {
+        DatagramSocket().use { socket ->
+            socket.soTimeout = timeoutMs
+            val payload = when (port) {
+                53 -> byteArrayOf(
+                    0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x07, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65,
+                    0x03, 0x63, 0x6f, 0x6d, 0x00, 0x00, 0x01, 0x00, 0x01
+                )
+                123 -> ByteArray(48).apply { this[0] = 0x1B }
+                else -> byteArrayOf(0x00)
+            }
+            socket.send(DatagramPacket(payload, payload.size, address, port))
+            val buf = ByteArray(2048)
+            val response = DatagramPacket(buf, buf.size)
+            socket.receive(response)
+            port
+        }
+    }.getOrNull()
 
     private data class ProbeHit(
         val latencyMs: Int,
@@ -577,16 +605,22 @@ class NetworkScanner(private val context: Context) {
                 val process = ProcessBuilder("/system/bin/ip", "neigh", "show")
                     .redirectErrorStream(true)
                     .start()
-                val output = BufferedReader(InputStreamReader(process.inputStream)).use { it.readText() }
-                val exitCode = process.waitFor()
-                if (exitCode != 0 || output.contains("Permission denied", ignoreCase = true)) {
+                val finished = process.waitFor(2, TimeUnit.SECONDS)
+                if (!finished) {
+                    process.destroyForcibly()
                     ipNeighDenied = true
-                }
-                val lineRegex = Regex("""(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:]{17})""")
-                for (line in output.lines()) {
-                    val m = lineRegex.find(line) ?: continue
-                    val mac = OuiDatabase.normalizeMac(m.groupValues[2])
-                    if (mac != null) result[m.groupValues[1]] = mac
+                } else {
+                    val output = BufferedReader(InputStreamReader(process.inputStream)).use { it.readText() }
+                    val exitCode = process.exitValue()
+                    if (exitCode != 0 || output.contains("Permission denied", ignoreCase = true)) {
+                        ipNeighDenied = true
+                    }
+                    val lineRegex = Regex("""(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:]{17})""")
+                    for (line in output.lines()) {
+                        val m = lineRegex.find(line) ?: continue
+                        val mac = OuiDatabase.normalizeMac(m.groupValues[2])
+                        if (mac != null) result[m.groupValues[1]] = mac
+                    }
                 }
             } catch (_: Exception) {
                 ipNeighDenied = true

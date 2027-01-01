@@ -444,7 +444,7 @@ object ProtocolProbes {
         for (ip in allIps) {
             if (isCancelled()) break
             val location = locationsByIp[ip]
-            val xml = if (location != null) fetchLocalHttpText(location, timeoutMs = 700, maxBytes = 32768) else null
+            val xml = if (location != null) fetchLocalHttpText(location, expectedIp = ip, timeoutMs = 700, maxBytes = 32768) else null
             val friendlyName = xml?.let { extractXmlTag(it, "friendlyName") }
             val manufacturer = xml?.let { extractXmlTag(it, "manufacturer") }
             val modelName = xml?.let { extractXmlTag(it, "modelName") }
@@ -697,9 +697,9 @@ object ProtocolProbes {
         }
     }
 
-    private fun fetchLocalHttpText(urlStr: String, timeoutMs: Int, maxBytes: Int): String? = runCatching {
+    private fun fetchLocalHttpText(urlStr: String, expectedIp: String, timeoutMs: Int, maxBytes: Int): String? = runCatching {
+        if (!InputValidation.isAllowedSsdpLocation(urlStr, expectedIp)) return@runCatching null
         val uri = URI(urlStr)
-        if (!uri.scheme.equals("http", ignoreCase = true)) return@runCatching null
         val host = uri.host ?: return@runCatching null
         val port = if (uri.port > 0) uri.port else 80
         val path = (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")

@@ -13,12 +13,14 @@ import kotlinx.coroutines.launch
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 enum class AppTab(val label: String) {
     SCANNER("Сеть"),
     PING("Ping"),
-    PORTS("Порты")
+    PORTS("Порты"),
+    SSH("SSH")
 }
 
 enum class DeviceFilter(val label: String) {
@@ -26,6 +28,11 @@ enum class DeviceFilter(val label: String) {
     WITH_PORTS("С портами"),
     NAMED("С именем"),
     INFRA("Сетевые / ПК")
+}
+
+enum class ScanProtocol(val label: String) {
+    TCP("TCP"),
+    UDP("UDP")
 }
 
 data class LanUiState(
@@ -59,6 +66,7 @@ data class PortScanUiState(
     val host: String = "192.168.1.1",
     val startPort: String = "1",
     val endPort: String = "1024",
+    val protocol: ScanProtocol = ScanProtocol.TCP,
     val isRunning: Boolean = false,
     val progress: Float = 0f,
     val scanned: Int = 0,
@@ -68,8 +76,27 @@ data class PortScanUiState(
     val openPorts: List<Int> = emptyList()
 )
 
+data class SshUiState(
+    val host: String = "192.168.1.1",
+    val port: String = "22",
+    val username: String = "root",
+    val password: String = "",
+    val usePrivateKey: Boolean = false,
+    val privateKeyPem: String = "",
+    val privateKeyPassphrase: String = "",
+    val isConnecting: Boolean = false,
+    val isConnected: Boolean = false,
+    val statusText: String = "Введите данные сервера и нажмите «Подключиться»",
+    val errorText: String? = null,
+    val commandInput: String = "",
+    val terminalLines: List<String> = emptyList(),
+    val pendingHostKeyPrompt: HostKeyPrompt? = null,
+    val trustedHostCount: Int = 0
+)
+
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
     private val scanner = NetworkScanner(application.applicationContext)
+    private val sshManager = SshSessionManager(application.applicationContext)
 
     private val _activeTab = MutableStateFlow(AppTab.SCANNER)
     val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
@@ -83,6 +110,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val _portState = MutableStateFlow(PortScanUiState())
     val portState: StateFlow<PortScanUiState> = _portState.asStateFlow()
 
+    private val _sshState = MutableStateFlow(
+        SshUiState(trustedHostCount = sshManager.trustedHostCount())
+    )
+    val sshState: StateFlow<SshUiState> = _sshState.asStateFlow()
+
     private val lanCancelled = AtomicBoolean(false)
     private var lanJob: Job? = null
 
@@ -93,8 +125,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val portCancelled = AtomicBoolean(false)
     private var portJob: Job? = null
 
+    private var sshConnectJob: Job? = null
+
     private val pingTimeRegex = Regex("""time[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms""", RegexOption.IGNORE_CASE)
-    private val validHostRegex = Regex("""^[a-zA-Z0-9._:-]{1,253}$""")
 
     init {
         refreshNetworkInfo()
@@ -115,6 +148,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _portState.update { state ->
                     if (state.host == "192.168.1.1") state.copy(host = gw) else state
+                }
+                _sshState.update { state ->
+                    if (state.host == "192.168.1.1" && !state.isConnected) state.copy(host = gw) else state
                 }
             }
         }
@@ -146,6 +182,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                         info.gatewayIp?.let { gw ->
                             _pingState.update { p -> if (p.host == "192.168.1.1") p.copy(host = gw) else p }
                             _portState.update { p -> if (p.host == "192.168.1.1") p.copy(host = gw) else p }
+                            _sshState.update { s -> if (s.host == "192.168.1.1" && !s.isConnected) s.copy(host = gw) else s }
                         }
                     },
                     onProgress = { prog ->
@@ -218,6 +255,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _activeTab.value = AppTab.PORTS
     }
 
+    fun openSshFor(ip: String) {
+        _lanState.update { it.copy(selectedDeviceIp = null) }
+        if (!_sshState.value.isConnected && !_sshState.value.isConnecting) {
+            _sshState.update { it.copy(host = ip, errorText = null) }
+        }
+        _activeTab.value = AppTab.SSH
+    }
+
     // --- Ping Actions ---
 
     fun updatePingHost(host: String) {
@@ -226,7 +271,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun startPing() {
         val host = _pingState.value.host.trim()
-        if (host.isEmpty() || !validHostRegex.matches(host)) {
+        if (!InputValidation.isValidHost(host)) {
             _pingState.update {
                 it.copy(lines = listOf("Некорректный IP или домен: \"$host\""))
             }
@@ -321,6 +366,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _portState.update { it.copy(startPort = start, endPort = end, errorText = null) }
     }
 
+    fun selectScanProtocol(protocol: ScanProtocol) {
+        if (_portState.value.isRunning) return
+        _portState.update { it.copy(protocol = protocol, openPorts = emptyList(), errorText = null) }
+    }
+
     fun applyPortPreset(start: Int, end: Int) {
         _portState.update {
             it.copy(
@@ -339,17 +389,19 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         val start = state.startPort.trim().toIntOrNull()
         val end = state.endPort.trim().toIntOrNull()
 
-        if (host.isEmpty() || !validHostRegex.matches(host)) {
+        if (!InputValidation.isValidHost(host)) {
             _portState.update { it.copy(errorText = "Введите корректный IP-адрес или домен") }
             return
         }
-        if (start == null || end == null || start !in 1..65535 || end !in start..65535) {
+        if (!InputValidation.isValidPortRange(start, end)) {
             _portState.update { it.copy(errorText = "Диапазон портов должен быть в пределах 1–65535 (От <= До)") }
             return
         }
+        val safeStart = start!!
+        val safeEnd = end!!
 
         portCancelled.set(false)
-        val total = end - start + 1
+        val total = safeEnd - safeStart + 1
         _portState.update {
             it.copy(
                 isRunning = true,
@@ -358,26 +410,28 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 total = total,
                 openPorts = emptyList(),
                 errorText = null,
-                statusText = "Сканирование $host ($start–$end)…"
+                statusText = "Сканирование ${state.protocol.label} $host ($safeStart–$safeEnd)…"
             )
         }
 
         portJob = viewModelScope.launch(Dispatchers.IO) {
             val found = mutableListOf<Int>()
+            val foundCount = AtomicInteger(0)
             try {
                 scanner.scanPorts(
                     host = host,
-                    startPort = start,
-                    endPort = end,
+                    startPort = safeStart,
+                    endPort = safeEnd,
                     isCancelled = { portCancelled.get() },
                     onProgress = { done, all ->
                         val frac = (done.toFloat() / all.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val count = foundCount.get()
                         _portState.update {
                             it.copy(
                                 scanned = done,
                                 total = all,
                                 progress = frac,
-                                statusText = "Проверено $done из $all · открыто: ${found.size}"
+                                statusText = "Проверено $done из $all · открыто: $count"
                             )
                         }
                     },
@@ -386,8 +440,10 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                             found.add(port)
                             found.sorted()
                         }
+                        foundCount.set(snapshot.size)
                         _portState.update { it.copy(openPorts = snapshot) }
-                    }
+                    },
+                    protocol = state.protocol
                 )
                 _portState.update { s ->
                     s.copy(
@@ -417,13 +473,225 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _portState.update { it.copy(statusText = "Остановка…") }
     }
 
+    // --- SSH Terminal Actions ---
+
+    fun updateSshHost(host: String) {
+        _sshState.update { it.copy(host = host, errorText = null) }
+    }
+
+    fun updateSshPort(port: String) {
+        _sshState.update { it.copy(port = port.filter(Char::isDigit).take(5), errorText = null) }
+    }
+
+    fun updateSshUsername(username: String) {
+        _sshState.update { it.copy(username = username, errorText = null) }
+    }
+
+    fun updateSshPassword(password: String) {
+        _sshState.update { it.copy(password = password, errorText = null) }
+    }
+
+    fun toggleSshAuthMode(usePrivateKey: Boolean) {
+        _sshState.update { it.copy(usePrivateKey = usePrivateKey, errorText = null) }
+    }
+
+    fun updateSshPrivateKey(pem: String) {
+        _sshState.update { it.copy(privateKeyPem = pem, errorText = null) }
+    }
+
+    fun updateSshPrivateKeyPassphrase(passphrase: String) {
+        _sshState.update { it.copy(privateKeyPassphrase = passphrase, errorText = null) }
+    }
+
+    fun updateSshCommandInput(cmd: String) {
+        _sshState.update { it.copy(commandInput = cmd) }
+    }
+
+    fun connectSsh() {
+        val state = _sshState.value
+        if (state.isConnecting || state.isConnected) return
+
+        val host = state.host.trim()
+        val port = state.port.trim().toIntOrNull()
+        val user = state.username.trim()
+
+        if (!InputValidation.isValidHost(host)) {
+            _sshState.update { it.copy(errorText = "Введите корректный IP-адрес или домен сервера") }
+            return
+        }
+        if (!InputValidation.isValidPort(port)) {
+            _sshState.update { it.copy(errorText = "Порт должен быть в диапазоне 1–65535") }
+            return
+        }
+        if (user.isEmpty()) {
+            _sshState.update { it.copy(errorText = "Укажите имя пользователя SSH") }
+            return
+        }
+        if (state.usePrivateKey && state.privateKeyPem.isBlank()) {
+            _sshState.update { it.copy(errorText = "Вставьте приватный ключ (PEM/OpenSSH)") }
+            return
+        }
+
+        val safePort = port!!
+        _sshState.update {
+            it.copy(
+                isConnecting = true,
+                errorText = null,
+                pendingHostKeyPrompt = null,
+                statusText = "Подключение к $user@$host:$safePort…",
+                terminalLines = it.terminalLines + "--- Подключение к $user@$host:$safePort ---"
+            )
+        }
+
+        sshConnectJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                sshManager.connect(
+                    host = host,
+                    port = safePort,
+                    username = user,
+                    password = state.password,
+                    privateKeyPem = if (state.usePrivateKey) state.privateKeyPem else null,
+                    privateKeyPassphrase = if (state.usePrivateKey) state.privateKeyPassphrase else null,
+                    onOutput = { chunk ->
+                        _sshState.update { s ->
+                            s.copy(terminalLines = InputValidation.appendTerminalChunk(s.terminalLines, chunk))
+                        }
+                    },
+                    onHostKeyPrompt = { prompt ->
+                        _sshState.update { s ->
+                            s.copy(
+                                pendingHostKeyPrompt = prompt,
+                                statusText = if (prompt.isKeyChanged) {
+                                    "Внимание: ключ сервера изменился!"
+                                } else {
+                                    "Подтвердите отпечаток SSH-ключа сервера"
+                                }
+                            )
+                        }
+                    },
+                    onDisconnected = { reason ->
+                        _sshState.update { s ->
+                            val msg = reason?.let { "--- Отключено: $it ---" } ?: "--- Сессия завершена ---"
+                            s.copy(
+                                isConnected = false,
+                                isConnecting = false,
+                                statusText = reason ?: "Соединение закрыто",
+                                terminalLines = s.terminalLines + msg
+                            )
+                        }
+                    }
+                )
+                _sshState.update { s ->
+                    s.copy(
+                        isConnecting = false,
+                        isConnected = true,
+                        pendingHostKeyPrompt = null,
+                        trustedHostCount = sshManager.trustedHostCount(),
+                        statusText = "Подключено: $user@$host:$safePort"
+                    )
+                }
+            } catch (e: SshSessionManager.HostKeyChangedException) {
+                _sshState.update { s ->
+                    s.copy(
+                        isConnecting = false,
+                        isConnected = false,
+                        pendingHostKeyPrompt = e.prompt,
+                        errorText = "Ключ хоста ${e.prompt.host}:${e.prompt.port} отличается от сохранённого.",
+                        statusText = "Подключение отклонено из-за смены ключа"
+                    )
+                }
+            } catch (e: Exception) {
+                val msg = e.message?.ifBlank { null } ?: "Не удалось подключиться по SSH"
+                _sshState.update { s ->
+                    s.copy(
+                        isConnecting = false,
+                        isConnected = false,
+                        pendingHostKeyPrompt = null,
+                        errorText = msg,
+                        statusText = "Ошибка подключения",
+                        terminalLines = s.terminalLines + "Ошибка SSH: $msg"
+                    )
+                }
+            }
+        }
+    }
+
+    fun answerHostKeyPrompt(accept: Boolean) {
+        val prompt = _sshState.value.pendingHostKeyPrompt ?: return
+        _sshState.update { it.copy(pendingHostKeyPrompt = null) }
+        if (prompt.isKeyChanged) {
+            if (accept) {
+                sshManager.removeTrustedHost(prompt.host, prompt.port)
+                _sshState.update { it.copy(trustedHostCount = sshManager.trustedHostCount()) }
+                connectSsh()
+            }
+        } else {
+            sshManager.resolveHostKeyPrompt(accept)
+        }
+    }
+
+    fun disconnectSsh() {
+        sshConnectJob?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            sshManager.disconnect(notify = false)
+            _sshState.update { s ->
+                s.copy(
+                    isConnecting = false,
+                    isConnected = false,
+                    pendingHostKeyPrompt = null,
+                    statusText = "Отключено пользователем",
+                    terminalLines = s.terminalLines + "--- Отключено пользователем ---"
+                )
+            }
+        }
+    }
+
+    fun sendSshCommand(overrideCommand: String? = null) {
+        val cmd = (overrideCommand ?: _sshState.value.commandInput)
+        if (!_sshState.value.isConnected) return
+        if (overrideCommand == null) {
+            _sshState.update { it.copy(commandInput = "") }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { sshManager.sendCommand(cmd) }
+                .onFailure { err ->
+                    _sshState.update { s ->
+                        s.copy(errorText = "Не удалось отправить команду: ${err.message}")
+                    }
+                }
+        }
+    }
+
+    fun sendSshControl(sequence: String) {
+        if (!_sshState.value.isConnected) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { sshManager.sendRaw(sequence) }
+        }
+    }
+
+    fun clearSshTerminal() {
+        _sshState.update { it.copy(terminalLines = emptyList()) }
+    }
+
+    fun clearTrustedSshHosts() {
+        sshManager.clearTrustedHosts()
+        _sshState.update {
+            it.copy(
+                trustedHostCount = 0,
+                statusText = "Сохранённые отпечатки SSH-серверов очищены"
+            )
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         lanCancelled.set(true)
         portCancelled.set(true)
         stopPing()
+        sshManager.disconnect(notify = false)
         lanJob?.cancel()
         pingJob?.cancel()
         portJob?.cancel()
+        sshConnectJob?.cancel()
     }
 }
