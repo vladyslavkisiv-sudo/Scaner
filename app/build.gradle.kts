@@ -9,11 +9,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.lanarpscanner"
+        applicationId = "com.vladyslavkisiv.nettoolsssh"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
     }
 
     buildFeatures {
@@ -47,4 +47,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.github.mwiede:jsch:2.28.9")
+
+    testImplementation("junit:junit:4.13.2")
 }

@@ -6,7 +6,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="LAN Scanner"
+        android:label="NetTools SSH"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
