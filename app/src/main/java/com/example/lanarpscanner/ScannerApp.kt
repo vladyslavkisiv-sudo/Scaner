@@ -123,7 +123,7 @@ fun ScannerApp(vm: ScannerViewModel = viewModel()) {
                     Column {
                         Text(
                             text = when (activeTab) {
-                                AppTab.SCANNER -> "LAN Scanner"
+                                AppTab.SCANNER -> "Power LAN Scanner"
                                 AppTab.PING -> "Ping"
                                 AppTab.PORTS -> "Сканер портов"
                             },
